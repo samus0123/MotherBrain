@@ -17,6 +17,7 @@ see, and hang up.
 
 from __future__ import annotations
 
+import re
 import selectors
 import socket
 import sys
@@ -156,6 +157,20 @@ class Session:
             return out
 
 
+#: Terminal control sequences, for consoles that cannot interpret them.
+#: Windows only gained ANSI in the console with Windows 10 (build 10586);
+#: on 8.1 and earlier SetConsoleMode refuses the flag and every escape code
+#: lands on screen as literal text. Stripping them leaves a board that is
+#: monochrome and plain but perfectly readable, which beats a screenful of
+#: "[0;33m" by a wide margin.
+_CONTROL = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][AB012]|\x1b[=>]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def plain(text: str) -> str:
+    """The same text with the escape sequences taken out."""
+    return _CONTROL.sub("", text)
+
+
 def call(host: str = "127.0.0.1", port: int = 23,
          terminal: str = DEFAULT_TERMINAL, timeout: float = 10.0) -> int:
     """Connect, and hand the terminal over until the far end hangs up."""
@@ -171,9 +186,14 @@ def call(host: str = "127.0.0.1", port: int = 23,
     sock.settimeout(None)
 
     print(f"Connected to {host}:{port}. Ctrl-] to hang up.")
-    with _raw_terminal():
+    with _raw_terminal() as term:
+        if not term.ansi:
+            print("This console cannot do ANSI, so the board is shown "
+                  "without colour.")
+            print("(Windows gained that in Windows 10. Everything still "
+                  "works.)")
         try:
-            _pump(sock, session)
+            _pump(sock, session, ansi=term.ansi)
         except (OSError, KeyboardInterrupt):
             pass
         finally:
@@ -185,7 +205,7 @@ def call(host: str = "127.0.0.1", port: int = 23,
     return 0
 
 
-def _pump(sock: socket.socket, session: Session) -> None:
+def _pump(sock: socket.socket, session: Session, ansi: bool = True) -> None:
     """Both directions at once, on one thread, with no polling loop."""
     picker = selectors.DefaultSelector()
     picker.register(sock, selectors.EVENT_READ, "socket")
@@ -200,7 +220,7 @@ def _pump(sock: socket.socket, session: Session) -> None:
         picker = None
 
     if picker is None:
-        return _pump_windows(sock, session)
+        return _pump_windows(sock, session, ansi=ansi)
 
     while True:
         for key, _mask in picker.select():
@@ -212,7 +232,7 @@ def _pump(sock: socket.socket, session: Session) -> None:
                 if reply:
                     sock.sendall(reply)
                 if text:
-                    sys.stdout.write(text)
+                    sys.stdout.write(text if ansi else plain(text))
                     sys.stdout.flush()
             else:
                 data = sys.stdin.buffer.raw.read(1024)
@@ -223,7 +243,8 @@ def _pump(sock: socket.socket, session: Session) -> None:
                 sock.sendall(data.replace(bytes([IAC]), bytes([IAC, IAC])))
 
 
-def _pump_windows(sock: socket.socket, session: Session) -> None:
+def _pump_windows(sock: socket.socket, session: Session,
+                  ansi: bool = True) -> None:
     """Both directions on Windows, where stdin cannot be selected on.
 
     The keyboard gets its own thread because the Windows console API only
@@ -271,7 +292,10 @@ def _pump_windows(sock: socket.socket, session: Session) -> None:
     while not stop.is_set():
         try:
             ready, _w, _x = select.select([sock], [], [], 0.3)
-        except OSError:
+        except (OSError, ValueError):
+            # ValueError: the socket was closed elsewhere, so its descriptor
+            # is -1 by the time select looks at it. That is a hang-up, not a
+            # fault - it should end the call, not raise out of the thread.
             return
         if not ready:
             continue
@@ -285,7 +309,7 @@ def _pump_windows(sock: socket.socket, session: Session) -> None:
         if reply:
             sock.sendall(reply)
         if text:
-            sys.stdout.write(text)
+            sys.stdout.write(text if ansi else plain(text))
             sys.stdout.flush()
 
 
@@ -304,8 +328,10 @@ class _raw_terminal:
 
     def __enter__(self):
         self.saved = None
+        #: Whether this console can interpret escape sequences at all.
+        self.ansi = True
         if sys.platform == "win32":
-            self._windows_ansi()
+            self.ansi = self._windows_ansi()
             return self
         try:
             import termios
@@ -329,17 +355,33 @@ class _raw_terminal:
                 pass
 
     @staticmethod
-    def _windows_ansi() -> None:
-        """Turn on ANSI in a Windows console, which is off by default."""
+    def _windows_ansi() -> bool:
+        """Turn on ANSI in a Windows console. Say whether it took.
+
+        Windows 10 build 10586 added ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+        before that SetConsoleMode rejects the flag. The old code ignored
+        the return value, so on Windows 8.1 and earlier the board arrived
+        as literal escape codes and looked broken. Reporting the failure is
+        what lets the caller fall back to plain text.
+        """
         try:
             import ctypes
 
             kernel = ctypes.windll.kernel32
-            for handle, flag in ((-11, 0x0004), (-10, 0x0200)):
-                mode = ctypes.c_uint32()
-                if kernel.GetConsoleMode(kernel.GetStdHandle(handle),
-                                         ctypes.byref(mode)):
-                    kernel.SetConsoleMode(kernel.GetStdHandle(handle),
-                                          mode.value | flag)
+            # 0x0004 on stdout is the one that matters for drawing; 0x0200
+            # on stdin is for reading them back and is not worth failing on.
+            out = kernel.GetStdHandle(-11)
+            mode = ctypes.c_uint32()
+            if not kernel.GetConsoleMode(out, ctypes.byref(mode)):
+                # Not a console at all - a pipe or a file. Leave the codes
+                # in: whatever is reading may well want them.
+                return True
+            enabled = bool(kernel.SetConsoleMode(out, mode.value | 0x0004))
+
+            stdin_handle = kernel.GetStdHandle(-10)
+            in_mode = ctypes.c_uint32()
+            if kernel.GetConsoleMode(stdin_handle, ctypes.byref(in_mode)):
+                kernel.SetConsoleMode(stdin_handle, in_mode.value | 0x0200)
+            return enabled
         except Exception:                                 # noqa: BLE001
-            pass
+            return False
