@@ -1300,6 +1300,131 @@ def cmd_console(args) -> int:
         say("program written")
         return f'"""{want}"""\n\n{"".join(produced)}\n'
 
+    def make_workshop() -> None:
+        """Option 1: describe a program, see it, run it, describe another.
+
+        One-shot made the cheap case easy and the real case tedious: a model
+        this size rarely lands a program first try, and every retry meant
+        going back out to the menu and in again. So this stays open. Each
+        plain line is a new description; the slash commands act on whatever
+        was written last.
+
+        Endless by design - only /quit, /back or Ctrl-D leaves it.
+        """
+        import tempfile
+
+        rule = "\u2500" * 60
+        code = ""            # the program as it stands
+        want = ""            # the description that produced it
+        saved: Path | None = None
+
+        def banner() -> None:
+            print(rule)
+            print("  THE WORKSHOP - describe a program, then work on it")
+            print(rule)
+            print("  Type what you want and it writes it. Then:")
+            print()
+            print("    /run             run what it just wrote")
+            print("    /show            print it again")
+            print("    /again           same description, another attempt")
+            print("    /save [name]     write it to a file")
+            print("    /help            this list")
+            print("    /quit            back to the menu")
+            print()
+            print("  Anything else is a new description. This stays open "
+                  "until you leave it.")
+            print(rule)
+            print()
+
+        def runnable() -> Path | None:
+            """Where the current program lives, writing it out if it does not
+            live anywhere yet. /run must not need /save first."""
+            if saved is not None and saved.is_file():
+                return saved
+            if not code:
+                return None
+            handle = tempfile.NamedTemporaryFile(
+                "w", suffix=".py", prefix="motherbrain-", delete=False,
+                encoding="utf-8")
+            with handle:
+                handle.write(code)
+            return Path(handle.name)
+
+        banner()
+        while True:
+            try:
+                line = read_line("make> ").strip()
+            except (EOFError, KeyboardInterrupt, OSError):
+                print()
+                return
+
+            if not line:
+                continue
+
+            if not line.startswith("/"):
+                want = line
+                code = generate_code(want)
+                saved = None
+                continue
+
+            command, _, rest = line[1:].partition(" ")
+            command, rest = command.lower(), rest.strip()
+
+            if command in ("quit", "exit", "back", "q"):
+                print()
+                return
+
+            if command in ("help", "?", "h"):
+                banner()
+
+            elif command == "run":
+                target = runnable()
+                if target is None:
+                    print("nothing written yet - describe a program first.\n")
+                else:
+                    do_run(str(target))
+
+            elif command == "show":
+                if not code:
+                    print("nothing written yet.\n")
+                else:
+                    print(rule)
+                    print(code, end="" if code.endswith("\n") else "\n")
+                    print(rule)
+                    print(f"from: {want}")
+                    print(f"saved as: {saved}\n" if saved else "not saved yet\n")
+
+            elif command == "again":
+                if not want:
+                    print("nothing to try again - describe a program first.\n")
+                else:
+                    print(f"another go at: {want}\n")
+                    code = generate_code(want)
+                    saved = None
+
+            elif command == "save":
+                if not code:
+                    print("nothing written yet.\n")
+                    continue
+                name = rest
+                if not name:
+                    words = [w for w in re.findall(r"[A-Za-z]+", want.lower())][:3]
+                    name = ("_".join(words) or "program") + ".py"
+                target = Path(name).expanduser()
+                if target.suffix == "":
+                    target = target.with_suffix(".py")
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(code, encoding="utf-8")
+                except OSError as exc:
+                    print(f"could not write {target}: {exc}\n")
+                    continue
+                saved = target
+                print(f"written to {target}\n")
+
+            else:
+                print(f"no such command: /{command}    (/help lists them)\n")
+
     def do_make(want: str, path: str | None) -> None:
         """Write a program, save it, and offer to run it."""
         code = generate_code(want)
@@ -1743,14 +1868,11 @@ def cmd_console(args) -> int:
         apply_as_patch()
         mode = "text"
     elif action == "make":
-        # Option 1 goes straight to the question it exists to ask.
-        try:
-            want = read_line("what kind of program? ").strip()
-        except (EOFError, KeyboardInterrupt, OSError):
-            print()
-            return 0
-        if want:
-            do_make(want, None)
+        # Option 1 opens the workshop and stays there. A model this size
+        # rarely lands a program first try, and asking once meant leaving
+        # and coming back for every attempt.
+        make_workshop()
+        mode = "text"
 
     print("Tell me what to do. For example:\n")
     print("  make a script that renames files      write code, save it, run it")

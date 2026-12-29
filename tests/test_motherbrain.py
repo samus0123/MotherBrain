@@ -5985,3 +5985,202 @@ def test_a_sense_that_started_at_chance_is_not_divided_by_zero():
     kept = retention(_senses(0.20, 0.633, 0.078), flat)
     assert kept["sight"] > 1.0                 # any margin at all is a gain
     assert kept["sound"] == pytest.approx(1.0)
+
+
+# ---- the client on Windows -------------------------------------------------
+
+def test_the_windows_client_can_actually_type():
+    """select() on Windows accepts sockets and nothing else, so stdin cannot
+    be waited on. The old fallback read the socket and never looked at the
+    keyboard: the board drew its login screen and swallowed every key, which
+    reads as a hang rather than as "typing is not implemented".
+
+    Runs the Windows path here by standing in for the console API, so the
+    half that cannot be exercised on Linux is still covered.
+    """
+    import re
+    import socket
+    import sys
+    import threading
+    import time
+    import types
+
+    from motherbrain import client
+
+    # A socket pair stands in for the board: one end is the "server".
+    board, line = socket.socketpair()
+    typed = list("HELLO\r")
+
+    fake = types.ModuleType("msvcrt")
+
+    def getwch():
+        while True:
+            if typed:
+                return typed.pop(0)
+            time.sleep(0.02)
+
+    fake.getwch = getwch
+    saved = sys.modules.get("msvcrt")
+    sys.modules["msvcrt"] = fake
+    try:
+        session = client.Session(columns=80, rows=24)
+        worker = threading.Thread(target=client._pump_windows,
+                                  args=(line, session), daemon=True)
+        worker.start()
+
+        # Patient rather than one-shot: under a loaded machine the keyboard
+        # thread can take a moment to start, and breaking on the first quiet
+        # read made this flaky in the full suite while passing alone.
+        board.settimeout(0.5)
+        got = b""
+        deadline = time.time() + 15.0
+        while b"HELLO" not in got and time.time() < deadline:
+            try:
+                got += board.recv(4096)
+            except (socket.timeout, TimeoutError):
+                continue
+    finally:
+        if saved is None:
+            sys.modules.pop("msvcrt", None)
+        else:
+            sys.modules["msvcrt"] = saved
+        board.close()
+        line.close()
+
+    assert b"HELLO" in got, f"nothing typed reached the board: {got!r}"
+    # Enter has to arrive as the pair the board expects, not a bare CR.
+    assert b"\r\n" in got
+
+
+def test_the_windows_client_hangs_up_on_ctrl_bracket():
+    """Ctrl-] is the one key that must not be sent to the board."""
+    import socket
+    import sys
+    import threading
+    import time
+    import types
+
+    from motherbrain import client
+
+    board, line = socket.socketpair()
+    typed = ["\x1d"]
+
+    fake = types.ModuleType("msvcrt")
+
+    def getwch():
+        while True:
+            if typed:
+                return typed.pop(0)
+            time.sleep(0.02)
+
+    fake.getwch = getwch
+    saved = sys.modules.get("msvcrt")
+    sys.modules["msvcrt"] = fake
+    try:
+        session = client.Session(columns=80, rows=24)
+        worker = threading.Thread(target=client._pump_windows,
+                                  args=(line, session), daemon=True)
+        worker.start()
+        worker.join(4.0)
+        assert not worker.is_alive(), "Ctrl-] did not end the call"
+        board.settimeout(0.5)
+        try:
+            assert b"\x1d" not in board.recv(64)
+        except socket.timeout:
+            pass                          # nothing sent at all is also right
+    finally:
+        if saved is None:
+            sys.modules.pop("msvcrt", None)
+        else:
+            sys.modules["msvcrt"] = saved
+        board.close()
+        line.close()
+
+
+def test_the_unix_client_still_selects_on_stdin():
+    """The fix must not quietly demote everyone else to the polling path."""
+    import inspect
+
+    from motherbrain import client
+
+    source = inspect.getsource(client._pump)
+    assert "picker.select()" in source
+    assert "_pump_windows" in source
+
+
+# ---- option 1: the workshop ------------------------------------------------
+
+def test_the_workshop_loop_only_leaves_when_told_to():
+    """Option 1 used to ask once and drop you back at the menu. A model this
+    size rarely lands a program first try, so every retry meant leaving and
+    coming back. The loop is endless on purpose: only an explicit command,
+    or end-of-input, gets out of it."""
+    import inspect
+    import re as _re
+
+    from motherbrain import cli
+
+    source = inspect.getsource(cli.cmd_console)
+    start = source.index("def make_workshop")
+    end = source.index("def do_make", start)
+    workshop = source[start:end]
+
+    assert "while True:" in workshop
+    # Every exit: the quit words, and end-of-input. Nothing else returns.
+    for word in ('"quit"', '"exit"', '"back"', '"q"'):
+        assert word in workshop, f"{word} is not a way out"
+    assert "EOFError" in workshop
+
+    # A blank line must not fall out of the loop - that was the old behaviour
+    # and it is what made option 1 one-shot.
+    assert _re.search(r"if not line:\s*\n\s*continue", workshop), \
+        "a blank line should re-prompt, not leave"
+
+
+def test_slash_run_does_not_require_saving_first():
+    """/run has to work on what was just written. Making someone /save before
+    they can /run turns one command into two for the common case."""
+    import inspect
+
+    from motherbrain import cli
+
+    source = inspect.getsource(cli.cmd_console)
+    start = source.index("def make_workshop")
+    workshop = source[start:source.index("def do_make", start)]
+
+    assert 'command == "run"' in workshop
+    assert "def runnable()" in workshop
+    # It writes the program out itself when it has nowhere to run from.
+    assert "NamedTemporaryFile" in workshop
+    assert "do_run(str(target))" in workshop
+
+
+def test_the_workshop_commands_are_all_reachable():
+    """Every command the banner advertises has to be handled, or it is a lie
+    printed in a box."""
+    import inspect
+
+    from motherbrain import cli
+
+    source = inspect.getsource(cli.cmd_console)
+    start = source.index("def make_workshop")
+    workshop = source[start:source.index("def do_make", start)]
+
+    for name in ("run", "show", "again", "save", "help", "quit"):
+        assert f"/{name}" in workshop, f"/{name} is not advertised"
+    for handled in ('"run"', '"show"', '"again"', '"save"'):
+        assert f"command == {handled}" in workshop, f"{handled} is not handled"
+    assert '"help", "?", "h"' in workshop
+    # And an unknown slash command says so rather than being ignored.
+    assert "no such command" in workshop
+
+
+def test_option_one_opens_the_workshop():
+    import inspect
+
+    from motherbrain import cli
+
+    source = inspect.getsource(cli.cmd_console)
+    assert 'elif action == "make":' in source
+    after = source[source.index('elif action == "make":'):][:400]
+    assert "make_workshop()" in after
