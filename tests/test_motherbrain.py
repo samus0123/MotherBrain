@@ -6106,3 +6106,81 @@ def test_the_unix_client_still_selects_on_stdin():
     source = inspect.getsource(client._pump)
     assert "picker.select()" in source
     assert "_pump_windows" in source
+
+
+# ---- option 1: the workshop ------------------------------------------------
+
+def test_the_workshop_loop_only_leaves_when_told_to():
+    """Option 1 used to ask once and drop you back at the menu. A model this
+    size rarely lands a program first try, so every retry meant leaving and
+    coming back. The loop is endless on purpose: only an explicit command,
+    or end-of-input, gets out of it."""
+    import inspect
+    import re as _re
+
+    from motherbrain import cli
+
+    source = inspect.getsource(cli.cmd_console)
+    start = source.index("def make_workshop")
+    end = source.index("def do_make", start)
+    workshop = source[start:end]
+
+    assert "while True:" in workshop
+    # Every exit: the quit words, and end-of-input. Nothing else returns.
+    for word in ('"quit"', '"exit"', '"back"', '"q"'):
+        assert word in workshop, f"{word} is not a way out"
+    assert "EOFError" in workshop
+
+    # A blank line must not fall out of the loop - that was the old behaviour
+    # and it is what made option 1 one-shot.
+    assert _re.search(r"if not line:\s*\n\s*continue", workshop), \
+        "a blank line should re-prompt, not leave"
+
+
+def test_slash_run_does_not_require_saving_first():
+    """/run has to work on what was just written. Making someone /save before
+    they can /run turns one command into two for the common case."""
+    import inspect
+
+    from motherbrain import cli
+
+    source = inspect.getsource(cli.cmd_console)
+    start = source.index("def make_workshop")
+    workshop = source[start:source.index("def do_make", start)]
+
+    assert 'command == "run"' in workshop
+    assert "def runnable()" in workshop
+    # It writes the program out itself when it has nowhere to run from.
+    assert "NamedTemporaryFile" in workshop
+    assert "do_run(str(target))" in workshop
+
+
+def test_the_workshop_commands_are_all_reachable():
+    """Every command the banner advertises has to be handled, or it is a lie
+    printed in a box."""
+    import inspect
+
+    from motherbrain import cli
+
+    source = inspect.getsource(cli.cmd_console)
+    start = source.index("def make_workshop")
+    workshop = source[start:source.index("def do_make", start)]
+
+    for name in ("run", "show", "again", "save", "help", "quit"):
+        assert f"/{name}" in workshop, f"/{name} is not advertised"
+    for handled in ('"run"', '"show"', '"again"', '"save"'):
+        assert f"command == {handled}" in workshop, f"{handled} is not handled"
+    assert '"help", "?", "h"' in workshop
+    # And an unknown slash command says so rather than being ignored.
+    assert "no such command" in workshop
+
+
+def test_option_one_opens_the_workshop():
+    import inspect
+
+    from motherbrain import cli
+
+    source = inspect.getsource(cli.cmd_console)
+    assert 'elif action == "make":' in source
+    after = source[source.index('elif action == "make":'):][:400]
+    assert "make_workshop()" in after
