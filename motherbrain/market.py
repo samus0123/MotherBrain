@@ -97,6 +97,14 @@ def headline(day: int) -> tuple:
     return NEWS[random.Random(f"news-{day}").randrange(len(NEWS))]
 
 
+#: The walk so far, per ticker, extended as the days are asked for.
+#: Without this every quote re-walked from day zero: at a real epoch day
+#: number (around 20,800) one price took forty seconds and a market screen
+#: would have taken over an hour. The walk is deterministic, so remembering
+#: it changes nothing except how long it takes.
+_WALK: dict = {}
+
+
 def price(ticker: str, day: int) -> int:
     """What one share costs on `day`, in cents.
 
@@ -104,25 +112,35 @@ def price(ticker: str, day: int) -> int:
     dice game. Each day nudges the price by its own small random step plus
     whatever the news did to its sector, and the whole path is replayable
     from the ticker and the day, so every caller sees one market and the
-    chart below agrees with the quote.
+    chart agrees with the quote.
     """
     found = company(ticker)
     if found is None:
         return 0
-    _code, _name, sector, base, volatility = found
+    code, _name, sector, base, volatility = found
+    day = max(0, int(day))
 
-    value = float(base)
-    for step in range(max(0, day) + 1):
-        rng = random.Random(f"{_code}-{step}")
+    path = _WALK.setdefault(code, [])
+    if len(path) > day:
+        return path[day]
+
+    # Carry on from where the walk got to rather than starting again.
+    value = float(path[-1]) if path else None
+    for step in range(len(path), day + 1):
+        if value is None:
+            value = float(base)
+        rng = random.Random(f"{code}-{step}")
         drift = rng.uniform(-volatility, volatility) / 100.0
         sector_news, move, _text = headline(step)
         if sector_news == sector:
             drift += move / 1000.0
         value *= 1.0 + drift
         # A floor, so nothing is ever quoted at nothing and the arithmetic
-        # below never divides by zero.
+        # elsewhere never divides by zero.
         value = max(value, 25.0)
-    return int(round(value))
+        path.append(int(round(value)))
+        value = float(path[-1])
+    return path[day]
 
 
 def history(ticker: str, day: int, days: int = 14) -> list:
@@ -218,7 +236,21 @@ class Exchange:
         self.traders: dict = {}
         self.offers: list = []
         self.next_id = 1
+        #: The day this market opened, as a count of days since the epoch.
+        #: Quotes are asked for by days SINCE this, so the numbers stay
+        #: small and the walk stays short however long the board runs.
+        self.opened = 0
         self.load()
+
+    def today(self) -> int:
+        """Which trading day it is for this board: 0 on the day it opened."""
+        import time
+
+        now = int(time.time() // 86_400)
+        if not self.opened:
+            self.opened = now
+            self.save()
+        return max(0, now - self.opened)
 
     def load(self) -> None:
         if self.path is None or not self.path.exists():
@@ -230,13 +262,15 @@ class Exchange:
         self.traders = {k: Trader(**v) for k, v in data.get("traders", {}).items()}
         self.offers = [Offer(**o) for o in data.get("offers", [])]
         self.next_id = int(data.get("next_id", 1))
+        self.opened = int(data.get("opened", 0))
 
     def save(self) -> None:
         if self.path is None:
             return
         payload = {"traders": {k: asdict(v) for k, v in self.traders.items()},
                    "offers": [asdict(o) for o in self.offers],
-                   "next_id": self.next_id}
+                   "next_id": self.next_id,
+                   "opened": self.opened}
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             # Written beside and moved, so a crash mid-write cannot leave

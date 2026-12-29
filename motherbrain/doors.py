@@ -32,6 +32,7 @@ CATALOGUE = [
     ("O", "THE ORACLE", "Ask MotherBrain anything. Watch what it does."),
     ("T", "TURING", "Two answers. One is honest. Which is which?"),
     ("P", "THE GALLERY", "Show it a picture and see what it makes of it."),
+    ("$", "THE EXCHANGE", "Buy, sell and trade stock. Invented money."),
 ]
 
 # Which doors need a model behind them. The rest run on nothing at all,
@@ -42,7 +43,7 @@ NEEDS_MODEL = {"O", "T", "P"}
 async def play(caller, key: str) -> bool:
     """Run the door named by `key`. Returns False if there is no such door."""
     door = {"H": hamurabi, "G": guess, "Z": maze, "W": wumpus, "L": lunar,
-            "N": animal, "E": eliza, "R": wyrm,
+            "N": animal, "E": eliza, "R": wyrm, "$": exchange,
             "O": oracle, "T": turing}.get(key.upper())
     if key.upper() == "P":
         from motherbrain.bbs import gallery
@@ -779,6 +780,202 @@ async def eliza(caller) -> None:
             return
         await caller.line(f"  {A.HC}ELIZA:{A.RESET} "
                           f"{A.HW}{eliza_reply(said, rng)}{A.RESET}")
+
+
+# ---- THE EXCHANGE -----------------------------------------------------------
+
+async def exchange(caller) -> None:
+    """Buy, sell and trade stock in companies that do not exist.
+
+    Every price is invented and the first screen says so, because a
+    convincing ticker is exactly the thing someone could mistake for a
+    quote. The engine is motherbrain.market; this is only its screens.
+    """
+    from motherbrain import market
+
+    board = getattr(caller, "board", None)
+    directory = getattr(board, "dir", None)
+    book = market.Exchange(directory)
+    day = book.today()
+    me = caller.handle or "trader"
+    book.trader(me)
+    width = min(getattr(caller, "columns", 80), 78)
+
+    def money(cents: int) -> str:
+        return market.pennies(cents)
+
+    async def quotes() -> None:
+        sector, _move, text = market.headline(day)
+        rows = []
+        for code, name, _sect, _base, _vol in market.COMPANIES:
+            now = market.price(code, day)
+            diff, tenths = market.change(code, day)
+            colour = A.HG if diff > 0 else (A.HR if diff < 0 else A.GREY)
+            arrow = "+" if diff > 0 else ("-" if diff < 0 else " ")
+            held = book.trader(me).holding(code)
+            rows.append(
+                f" {A.HY}{A.pad(code, 6)}{A.RESET}"
+                f"{A.HW}{A.pad(name[:21], 22)}{A.RESET}"
+                f"{A.HW}{money(now):>10}{A.RESET} "
+                f"{colour}{arrow}{abs(tenths) / 10:>5.1f}%{A.RESET} "
+                f"{A.HC}{market.spark(market.history(code, day, 14))}{A.RESET}"
+                + (f" {A.HM}x{held}{A.RESET}" if held else ""))
+        await caller.art("\n".join(A.box(
+            f"THE EXCHANGE  -  day {day}", rows, width=width, frame=A.HG)))
+        await caller.line(f"  {A.HY}News:{A.RESET} {A.HW}{text}{A.RESET}")
+        if sector:
+            await caller.line(f"  {A.GREY}(that moves {sector} stocks)"
+                              f"{A.RESET}")
+
+    async def wallet() -> None:
+        who = book.trader(me)
+        rows = [f"  {A.HW}cash{A.RESET}{A.HG}{money(who.cash):>20}{A.RESET}"]
+        for code, held in sorted(who.shares.items()):
+            if not held:
+                continue
+            value = market.price(code, day) * held
+            rows.append(f"  {A.HY}{A.pad(code, 6)}{A.RESET}"
+                        f"{A.HW}{held:>5} share(s){A.RESET}"
+                        f"{A.HG}{money(value):>14}{A.RESET}")
+        total = who.worth(day)
+        profit = total - market.OPENING_BALANCE
+        mark = A.HG if profit >= 0 else A.HR
+        rows.append("")
+        rows.append(f"  {A.HW}worth{A.RESET}{mark}{money(total):>19}{A.RESET}"
+                    f"  {mark}({money(profit)}){A.RESET}")
+        await caller.art("\n".join(A.box(f"{me}'S HOLDINGS", rows,
+                                         width=width, frame=A.HC)))
+
+    async def ask_order(verb: str) -> None:
+        said = (await caller.ask(
+            f"  {A.HY}{verb}{A.HB}>{A.RESET} "
+            f"{A.GREY}ticker and how many, e.g. MBRN 10: {A.RESET}",
+            limit=40)).strip().split()
+        if len(said) < 2:
+            return
+        ticker, count = said[0], said[1]
+        if not count.isdigit():
+            await caller.line(f"  {A.HR}'{count}' is not a number."
+                              f"{A.RESET}")
+            return
+        doing = book.buy if verb == "BUY" else book.sell
+        await caller.line(f"  {A.HW}{doing(me, ticker, int(count), day)}"
+                          f"{A.RESET}")
+
+    async def trading() -> None:
+        """Offers: the part that needs another caller to exist."""
+        while True:
+            await caller.cls()
+            await caller.art(A.gradient("  T R A D I N G   F L O O R  ",
+                                        (A.HG, A.G, A.HY, A.Y)))
+            await caller.line(f"  {A.GREY}The market always buys at its own "
+                              f"price. An offer is how two{A.RESET}")
+            await caller.line(f"  {A.GREY}callers agree on a different one."
+                              f"{A.RESET}")
+            await caller.line("")
+            mine = [o for o in book.offers if o.seller == me]
+            theirs = book.open_to(me)
+            rows = [f"  {A.HW}{o.describe()}{A.RESET}" for o in theirs] or \
+                   [f"  {A.GREY}nothing on offer for you.{A.RESET}"]
+            await caller.art("\n".join(A.box("OPEN TO YOU", rows,
+                                             width=width, frame=A.HY)))
+            if mine:
+                await caller.line("")
+                await caller.art("\n".join(A.box("YOURS", [
+                    f"  {A.GREY}{o.describe()}{A.RESET}" for o in mine],
+                    width=width, frame=A.GREY)))
+            await caller.line("")
+            await caller.line(f"  {A.HY}[O]{A.RESET} offer shares   "
+                              f"{A.HY}[A]{A.RESET} accept an offer   "
+                              f"{A.HY}[W]{A.RESET} withdraw   "
+                              f"{A.HY}[Q]{A.RESET} back")
+            pick = (await caller.ask(f"  {A.HY}floor{A.HB}>{A.RESET} ",
+                                     limit=4)).strip().upper()
+            if pick in ("Q", ""):
+                return
+            if pick == "O":
+                said = (await caller.ask(
+                    f"  {A.GREY}ticker, shares, price each in pennies, and "
+                    f"optionally a handle:{A.RESET}\n  ",
+                    limit=60)).strip().split()
+                if len(said) < 3 or not said[1].isdigit() \
+                        or not said[2].isdigit():
+                    await caller.line(f"  {A.HR}Need: TICKER SHARES PENCE"
+                                      f"{A.RESET}")
+                else:
+                    to = said[3] if len(said) > 3 else ""
+                    await caller.line(f"  {A.HW}"
+                                      f"{book.offer(me, said[0], int(said[1]), int(said[2]), to)}"
+                                      f"{A.RESET}")
+            elif pick in ("A", "W"):
+                said = (await caller.ask(
+                    f"  {A.GREY}which offer number? {A.RESET}",
+                    limit=8)).strip()
+                if not said.lstrip("#").isdigit():
+                    await caller.line(f"  {A.HR}A number, from the list."
+                                      f"{A.RESET}")
+                else:
+                    number = int(said.lstrip("#"))
+                    doing = book.accept if pick == "A" else book.withdraw
+                    await caller.line(f"  {A.HW}{doing(me, number)}{A.RESET}")
+            await caller.pause()
+
+    first = True
+    while True:
+        await caller.cls()
+        await caller.art(A.gradient("  T H E   E X C H A N G E  ",
+                                    (A.HG, A.G, A.HY, A.Y)))
+        if first:
+            await caller.line(f"  {A.HR}Every price here is invented."
+                              f"{A.RESET}")
+            await caller.line(f"  {A.GREY}The companies do not exist and the "
+                              f"money is not money. Nothing in{A.RESET}")
+            await caller.line(f"  {A.GREY}here touches a real exchange or "
+                              f"knows anything about one.{A.RESET}")
+            first = False
+        await caller.line("")
+        await quotes()
+        await caller.line("")
+        await wallet()
+        await caller.line("")
+        await caller.line(f"  {A.HY}[B]{A.RESET}uy   {A.HY}[S]{A.RESET}ell   "
+                          f"{A.HY}[T]{A.RESET}rading floor   "
+                          f"{A.HY}[L]{A.RESET}eague   "
+                          f"{A.HY}[H]{A.RESET}istory   "
+                          f"{A.HY}[Q]{A.RESET}uit")
+        pick = (await caller.ask(f"  {A.HY}exchange{A.HB}>{A.RESET} ",
+                                 limit=4)).strip().upper()
+
+        if pick in ("Q", ""):
+            return
+        if pick == "B":
+            await ask_order("BUY")
+            await caller.pause()
+        elif pick == "S":
+            await ask_order("SELL")
+            await caller.pause()
+        elif pick == "T":
+            await trading()
+        elif pick == "L":
+            rows = [f"  {A.HY}{place:>2}.{A.RESET} "
+                    f"{A.HW}{A.pad(handle, 20)}{A.RESET}"
+                    f"{A.HG}{money(worth):>16}{A.RESET}"
+                    for place, (worth, handle) in
+                    enumerate(book.table(day)[:15], start=1)]
+            await caller.cls()
+            await caller.art("\n".join(A.box("THE LEAGUE", rows or [
+                f"  {A.GREY}nobody has traded yet.{A.RESET}"],
+                width=width, frame=A.HM)))
+            await caller.pause()
+        elif pick == "H":
+            who = book.trader(me)
+            await caller.cls()
+            await caller.art("\n".join(A.box(
+                "WHAT YOU DID", [f"  {A.GREY}{line}{A.RESET}"
+                                 for line in who.history[-18:]] or
+                [f"  {A.GREY}nothing yet.{A.RESET}"],
+                width=width, frame=A.HC)))
+            await caller.pause()
 
 
 # ---- THE WYRM ---------------------------------------------------------------
