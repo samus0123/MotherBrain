@@ -257,12 +257,12 @@ class ModelConfig:
         return cls(**{k: v for k, v in d.items() if k in known})
 
     def save(self, path: str) -> None:
-        with open(path, "w") as fh:
+        with open(path, "w", encoding="utf-8") as fh:
             json.dump(self.to_dict(), fh, indent=2)
 
     @classmethod
     def load(cls, path: str) -> "ModelConfig":
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             return cls.from_dict(json.load(fh))
 
 

@@ -20,10 +20,17 @@ foreach ($f in @("motherbrain\cli.py", "models\motherbrain-base.pt",
 }
 
 Write-Host "`n--- windows ---"
-try {
-    $os = Get-CimInstance Win32_OperatingSystem
+# Get-CimInstance needs PowerShell 3.0, which arrived with Windows 8.
+# Get-WmiObject works back to PowerShell 2.0 on Windows 7. A diagnostic
+# that cannot run on the machine it is diagnosing is worth nothing.
+$os = $null
+try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop } catch { }
+if (-not $os) { try { $os = Get-WmiObject Win32_OperatingSystem -ErrorAction Stop } catch { } }
+if ($os) {
     Write-Host "  $($os.Caption) build $($os.BuildNumber) $($os.OSArchitecture)"
-} catch { Write-Host "  could not read the OS version" }
+} else {
+    Write-Host "  could not read the OS version"
+}
 Write-Host "  powershell  $($PSVersionTable.PSVersion)"
 
 Write-Host "`n--- python ---"

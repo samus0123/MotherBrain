@@ -248,12 +248,12 @@ class Corpus:
         meta["documents"] = self.n_documents
         meta["chars"] = self.n_chars
         meta["updated_at"] = time.time()
-        with open(self.meta_path, "w") as fh:
+        with open(self.meta_path, "w", encoding="utf-8") as fh:
             json.dump(meta, fh, indent=2)
 
     def meta(self) -> dict:
         if self.meta_path.exists():
-            with open(self.meta_path) as fh:
+            with open(self.meta_path, encoding="utf-8") as fh:
                 return json.load(fh)
         return {}
 

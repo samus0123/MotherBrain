@@ -345,13 +345,13 @@ class PatchStore:
 
     def manifest(self) -> dict:
         if self.manifest_path.exists():
-            with open(self.manifest_path) as fh:
+            with open(self.manifest_path, encoding="utf-8") as fh:
                 return json.load(fh)
         return {"current": 0, "head": 0, "base_docs": 0, "versions": []}
 
     def write(self, manifest: dict) -> None:
         self.run.mkdir(parents=True, exist_ok=True)
-        with open(self.manifest_path, "w") as fh:
+        with open(self.manifest_path, "w", encoding="utf-8") as fh:
             json.dump(manifest, fh, indent=2)
 
     @property

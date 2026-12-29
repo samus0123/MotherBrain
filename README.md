@@ -49,6 +49,29 @@ Anything you pass goes through to `mb start`:
 `--open` is worth reading about in [Security](#security) before you use it:
 telnet has no encryption and never did.
 
+## Which Windows
+
+The floor is set by Python and PyTorch, not by this code, so it is worth
+stating exactly rather than claiming "Windows".
+
+| | host the board | dial in | why |
+| --- | --- | --- | --- |
+| Windows 11 | yes | in colour | |
+| Windows 10 | yes | in colour | ANSI in the console arrived in build 10586 |
+| Windows 8.1 / 8 | no | **plain text** | PyTorch wheels need Windows 10 or newer |
+| Windows 7 | no | no | Python 3.9 is the last version that supports it, and this needs 3.10 |
+
+Dialling in is pure standard library - no PyTorch, no model - so an old
+machine can be a terminal for a board hosted somewhere newer:
+
+```
+mb call <the machine running the board> --port 2323
+```
+
+On a console that cannot interpret ANSI, the client strips the escape
+sequences instead of printing them: the board arrives monochrome and plain
+rather than as a screenful of `[0;33m`. It says so once when it connects.
+
 ## Install
 
 If you would rather install without starting anything - or `./START` failed

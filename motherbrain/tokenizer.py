@@ -215,7 +215,7 @@ class Tokenizer:
     # ---- persistence -------------------------------------------------------
 
     def save(self, path: str) -> None:
-        with open(path, "w") as fh:
+        with open(path, "w", encoding="utf-8") as fh:
             json.dump(
                 {
                     "vocab_size": self.vocab_size,
@@ -228,7 +228,7 @@ class Tokenizer:
 
     @classmethod
     def load(cls, path: str) -> "Tokenizer":
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             d = json.load(fh)
         tok = cls(merges=[tuple(p) for p in d["merges"]], vocab_size=d["vocab_size"])
         tok.specials = d.get("specials", list(SPECIAL_TOKENS))
