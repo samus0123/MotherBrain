@@ -6285,3 +6285,157 @@ def test_the_doctor_runs_on_powershell_2():
             / "scripts" / "doctor.ps1").read_text()
     assert "Get-WmiObject" in text
     assert "Get-CimInstance" in text
+
+
+# ---- the market ------------------------------------------------------------
+
+def test_everyone_sees_the_same_market_on_the_same_day():
+    """A market where each player has their own prices is a slot machine."""
+    from motherbrain import market
+
+    for ticker in ("MBRN", "MDST", "WYRM"):
+        first = market.price(ticker, 30)
+        assert first == market.price(ticker, 30)
+        assert first > 0
+    # And it is a walk, not a fresh draw: yesterday is related to today.
+    assert market.price("MBRN", 30) != market.price("MBRN", 0)
+
+
+def test_the_news_explains_the_move():
+    """Each day draws its news from the same seed that moves the price, so a
+    caller can read why a stock fell rather than watch a number jitter."""
+    from motherbrain import market
+
+    sector, move, text = market.headline(30)
+    assert text
+    assert market.headline(30) == (sector, move, text)
+    if sector:
+        # A sector's stocks move with its news on that day.
+        movers = [c[0] for c in market.COMPANIES if c[2] == sector]
+        assert movers
+
+
+def test_money_is_exact():
+    """Floating-point money in a ledger people care about is a bug waiting
+    for someone to notice."""
+    from motherbrain import market
+
+    assert market.pennies(10_000_00) == "$10,000.00"
+    assert market.pennies(1) == "$0.01"
+    assert market.pennies(-250) == "-$2.50"
+    assert isinstance(market.price("MBRN", 5), int)
+
+
+def test_buying_costs_cash_and_selling_returns_it():
+    import tempfile
+
+    from motherbrain import market
+
+    with tempfile.TemporaryDirectory() as tmp:
+        book = market.Exchange(tmp)
+        who = book.trader("ADA")
+        opening = who.cash
+
+        said = book.buy("ADA", "MBRN", 10, day=5)
+        assert "Bought 10 MBRN" in said
+        assert who.holding("MBRN") == 10
+        assert who.cash == opening - market.price("MBRN", 5) * 10 - market.COMMISSION
+
+        assert "You hold 10 MBRN, not 99" in book.sell("ADA", "MBRN", 99, day=5)
+        assert "No such stock" in book.buy("ADA", "NOPE", 1, day=5)
+        assert "You have" in book.buy("ADA", "GRID", 100_000, day=5)
+
+        book.sell("ADA", "MBRN", 10, day=5)
+        assert who.holding("MBRN") == 0
+        assert "MBRN" not in who.shares        # emptied, not left at zero
+
+
+def test_offered_shares_cannot_also_be_sold_to_the_market():
+    """An offer takes the shares out of the holding at once. Otherwise the
+    same shares could be offered to a caller and sold to the market while
+    that offer sat open."""
+    import tempfile
+
+    from motherbrain import market
+
+    with tempfile.TemporaryDirectory() as tmp:
+        book = market.Exchange(tmp)
+        book.buy("ADA", "DINR", 20, day=3)
+        said = book.offer("ADA", "DINR", 20, each=700)
+        assert "Offered" in said
+        assert book.trader("ADA").holding("DINR") == 0
+        assert "You hold 0 DINR" in book.sell("ADA", "DINR", 20, day=3)
+
+        # Withdrawing hands them back.
+        assert "back" in book.withdraw("ADA", 1)
+        assert book.trader("ADA").holding("DINR") == 20
+
+
+def test_a_trade_between_callers_moves_both_sides():
+    import tempfile
+
+    from motherbrain import market
+
+    with tempfile.TemporaryDirectory() as tmp:
+        book = market.Exchange(tmp)
+        book.buy("ADA", "QUIL", 5, day=2)
+        book.offer("ADA", "QUIL", 5, each=3000)
+        seller_cash = book.trader("ADA").cash
+        buyer_cash = book.trader("GRACE").cash
+
+        assert "That is your own offer." in book.accept("ADA", 1)
+        said = book.accept("GRACE", 1)
+        assert "Done" in said
+
+        assert book.trader("GRACE").holding("QUIL") == 5
+        assert book.trader("GRACE").cash == buyer_cash - 15000
+        assert book.trader("ADA").cash == seller_cash + 15000
+        assert book.offers == []
+
+
+def test_an_offer_named_for_someone_is_only_for_them():
+    import tempfile
+
+    from motherbrain import market
+
+    with tempfile.TemporaryDirectory() as tmp:
+        book = market.Exchange(tmp)
+        book.buy("ADA", "ZORB", 3, day=1)
+        book.offer("ADA", "ZORB", 3, each=900, to="GRACE")
+        assert "is for GRACE" in book.accept("BOB", 1)
+        assert book.open_to("BOB") == []
+        assert len(book.open_to("GRACE")) == 1
+        assert "Done" in book.accept("GRACE", 1)
+
+
+def test_the_book_survives_a_restart():
+    import tempfile
+
+    from motherbrain import market
+
+    with tempfile.TemporaryDirectory() as tmp:
+        book = market.Exchange(tmp)
+        book.buy("ADA", "ACME", 2, day=4)
+        book.offer("ADA", "ACME", 1, each=6500)
+        cash, held = book.trader("ADA").cash, book.trader("ADA").holding("ACME")
+
+        again = market.Exchange(tmp)
+        assert again.trader("ADA").cash == cash
+        assert again.trader("ADA").holding("ACME") == held
+        assert len(again.offers) == 1
+        assert again.next_id == book.next_id
+
+
+def test_the_prices_are_invented_and_the_module_says_so():
+    """A convincing ticker is exactly the thing someone could mistake for a
+    quote, so the file has to be plain about what it is."""
+    import inspect
+
+    from motherbrain import market
+
+    doc = inspect.getdoc(market)
+    assert "Every price here is invented" in doc
+    assert "do not exist" in doc
+    # And no real ticker symbols.
+    assert {c[0] for c in market.COMPANIES}.isdisjoint(
+        {"AAPL", "MSFT", "IBM", "GOOG", "TSLA", "AMZN"})

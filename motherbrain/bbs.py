@@ -1618,57 +1618,204 @@ async def goodbye(caller: Caller) -> None:
 # ---- the five console options ----------------------------------------------
 
 async def option_make(caller: Caller) -> None:
-    """1 - describe a program; it writes one and files it under your handle."""
-    board = caller.board
-    await caller.screen()
-    await header(caller)
-    await crumbs(caller)
-    await caller.line("")
-    await caller.line(f"  {A.HY}TELL MOTHERBRAIN WHAT KIND OF PROGRAM TO MAKE"
-                      f"{A.RESET}")
-    await caller.line(f"  {A.GREY}It writes Python. It is a 52M base model: "
-                      f"what comes back is the{A.RESET}")
-    await caller.line(f"  {A.GREY}shape of a program, not a working one. "
-                      f"Read it before you run it.{A.RESET}")
-    await caller.line("")
-    want = (await caller.ask(f"  {A.HW}what kind of program? {A.RESET}",
-                             limit=200)).strip()
-    if not want:
-        return
+    """1 - the workshop: describe a program, work on it, describe another.
 
+    Endless on purpose. A 62M model rarely lands a program first try, and
+    asking once meant leaving the screen and coming back for every attempt.
+    """
     import re
-    words = [w for w in re.findall(r"[A-Za-z]+", want.lower())
-             if w not in {"a", "an", "the", "that", "to", "and", "of", "for",
-                          "in", "it", "with", "program", "script"}]
-    slug = "_".join(words[:4]) or "main"
-    head = f'"""{want}"""\n\n\ndef {slug}('
 
-    await caller.line("")
-    await caller.line(f"  {A.GREY}thinking...{A.RESET}")
-    text = await board.generate(head, max_tokens=board.max_tokens)
-    code = f'"""{want}"""\n\n\ndef {slug}({text}\n'
+    board = caller.board
+    width = min(caller.columns, 78)
+    code = ""        # the program as it stands
+    want = ""        # the description that produced it
+    filed: Path | None = None
 
-    await caller.line(A.rule(min(caller.columns, 78), "─", A.GREY))
-    for line in code.split("\n"):
-        await caller.line(f"{A.HG}{line}{A.RESET}")
-    await caller.line(A.rule(min(caller.columns, 78), "─", A.GREY))
-    await caller.line("")
+    async def banner() -> None:
+        await caller.screen()
+        await header(caller)
+        await crumbs(caller)
+        await caller.line("")
+        await caller.line(f"  {A.HY}THE WORKSHOP{A.RESET}  "
+                          f"{A.GREY}- describe a program, then work on it"
+                          f"{A.RESET}")
+        await caller.line("")
+        # n_params() straight, not through config.human: this module does
+        # not import it, and the board's status line already spells the size
+        # the same way.
+        size = f"{board.model.n_params() / 1e6:.1f}M"
+        await caller.line(f"  {A.GREY}It writes Python. This is a {size} base "
+                          f"model: what comes back is{A.RESET}")
+        await caller.line(f"  {A.GREY}the shape of a program, not a working "
+                          f"one. Read it before trusting it.{A.RESET}")
+        await caller.line("")
+        for key, blurb in (
+                ("/run", "run it" + ("" if caller.sysop
+                                     else "  (sysop only - see below)")),
+                ("/show", "print it again"),
+                ("/again", "same description, another attempt"),
+                ("/save", "file it in your area"),
+                ("/help", "this list"),
+                ("/quit", "back to " + caller.whence())):
+            await caller.line(f"    {A.HY}{A.pad(key, 9)}{A.RESET}"
+                              f"{A.HW}{blurb}{A.RESET}")
+        await caller.line("")
+        if not caller.sysop:
+            await caller.line(f"  {A.GREY}Running caller-written code on the "
+                              f"board would be remote code{A.RESET}")
+            await caller.line(f"  {A.GREY}execution, so /run is the sysop's "
+                              f"alone. /save it and download it{A.RESET}")
+            await caller.line(f"  {A.GREY}from [T], then run it on your own "
+                              f"machine, where it is your risk.{A.RESET}")
+            await caller.line("")
+        await caller.line(f"  {A.GREY}Anything else is a new description. "
+                          f"This stays open until you leave.{A.RESET}")
+        await caller.line("")
 
-    save = (await caller.ask(f"  save it to your file area? [Y/n] ",
-                             limit=4)).strip().lower()
-    if save.startswith("n"):
-        return
-    area = Path(board.run_dir) / "bbs" / "files" / _safe_name(caller.handle)
-    area.mkdir(parents=True, exist_ok=True)
-    target = area / f"{slug}.py"
-    n = 1
-    while target.exists():
-        n += 1
-        target = area / f"{slug}_{n}.py"
-    target.write_text(code, encoding="utf-8")
-    await caller.line(f"  {A.HG}filed as {target.name} in "
-                      f"[F]ile area / USER.{A.RESET}")
-    await caller.pause()
+    await banner()
+    while True:
+        line = (await caller.ask(f"  {A.HY}make{A.HB}>{A.RESET} ",
+                                 limit=200)).strip()
+        if not line:
+            continue
+
+        if not line.startswith("/"):
+            want = line
+            words = [w for w in re.findall(r"[A-Za-z]+", want.lower())
+                     if w not in {"a", "an", "the", "that", "to", "and", "of",
+                                  "for", "in", "it", "with", "program",
+                                  "script"}]
+            slug = "_".join(words[:4]) or "main"
+            head = f'"""{want}"""\n\n\ndef {slug}('
+            await caller.line(f"  {A.GREY}thinking...{A.RESET}")
+            text = await board.generate(head, max_tokens=board.max_tokens)
+            code = f'"""{want}"""\n\n\ndef {slug}({text}\n'
+            filed = None
+            await caller.line(A.rule(width, "─", A.GREY))
+            for out in code.split("\n"):
+                await caller.line(f"{A.HG}{out}{A.RESET}")
+            await caller.line(A.rule(width, "─", A.GREY))
+            await caller.line("")
+            continue
+
+        command, _, rest = line[1:].partition(" ")
+        command, rest = command.lower(), rest.strip()
+
+        if command in ("quit", "exit", "back", "q"):
+            return
+
+        if command in ("help", "?", "h"):
+            await banner()
+
+        elif command == "show":
+            if not code:
+                await caller.line(f"  {A.GREY}nothing written yet.{A.RESET}\n")
+            else:
+                await caller.line(A.rule(width, "─", A.GREY))
+                for out in code.split("\n"):
+                    await caller.line(f"{A.HG}{out}{A.RESET}")
+                await caller.line(A.rule(width, "─", A.GREY))
+                await caller.line(f"  {A.GREY}from: {want}{A.RESET}")
+                await caller.line(f"  {A.GREY}"
+                                  + (f"filed as {filed.name}" if filed
+                                     else "not saved yet") + f"{A.RESET}\n")
+
+        elif command == "again":
+            if not want:
+                await caller.line(f"  {A.GREY}describe a program first."
+                                  f"{A.RESET}\n")
+            else:
+                await caller.line(f"  {A.GREY}another go at: {want}{A.RESET}")
+                caller.keys.extend(want)
+                caller.keys.append("\r")
+
+        elif command == "save":
+            if not code:
+                await caller.line(f"  {A.GREY}nothing written yet.{A.RESET}\n")
+                continue
+            words = [w for w in re.findall(r"[A-Za-z]+", want.lower())][:4]
+            stem = rest.replace("/", "_").replace("\\", "_") or \
+                ("_".join(words) or "program")
+            if not stem.endswith(".py"):
+                stem += ".py"
+            area = Path(board.run_dir) / "bbs" / "files" / _safe_name(
+                caller.handle)
+            area.mkdir(parents=True, exist_ok=True)
+            target = area / _safe_name(stem)
+            n = 1
+            while target.exists():
+                n += 1
+                target = area / f"{target.stem}_{n}.py"
+            target.write_text(code, encoding="utf-8")
+            filed = target
+            await caller.line(f"  {A.HG}filed as {target.name} in "
+                              f"[T]ransfer / USER.{A.RESET}\n")
+
+        elif command == "run":
+            if not caller.sysop:
+                # The console's /run executes on the sysop's own machine,
+                # which is their business. Here it would run a stranger's
+                # code on the board, which is remote code execution however
+                # politely it is asked for. /save and download it instead.
+                await caller.line(f"  {A.HR}/run is the sysop's alone."
+                                  f"{A.RESET}")
+                await caller.line(f"  {A.GREY}Running code a caller wrote, on "
+                                  f"the board, is remote code{A.RESET}")
+                await caller.line(f"  {A.GREY}execution. /save it and take it "
+                                  f"home from [T] instead.{A.RESET}\n")
+            elif not code:
+                await caller.line(f"  {A.GREY}nothing written yet.{A.RESET}\n")
+            else:
+                await caller.line(f"  {A.GREY}running it...{A.RESET}")
+                out = await asyncio.to_thread(_run_snippet, code)
+                await caller.line(A.rule(width, "─", A.GREY))
+                for out_line in out.split("\n")[:40]:
+                    await caller.line(f"{A.HW}{out_line}{A.RESET}")
+                await caller.line(A.rule(width, "─", A.GREY))
+                await caller.line("")
+
+        else:
+            await caller.line(f"  {A.HR}no such command: /{command}{A.RESET}"
+                              f"  {A.GREY}(/help lists them){A.RESET}\n")
+
+
+def _run_snippet(code: str) -> str:
+    """Run a program and bring back what it said. Sysop only, by the caller.
+
+    A subprocess rather than exec: a crash, an infinite loop or an exit()
+    takes the child with it and leaves the board answering its telephone.
+    Thirty seconds and then it is killed.
+    """
+    import subprocess
+    import sys as _sys
+    import tempfile
+
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False,
+                                     encoding="utf-8") as handle:
+        handle.write(code)
+        path = handle.name
+    try:
+        done = subprocess.run([_sys.executable, path], capture_output=True,
+                              text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return "stopped after 30 seconds."
+    except OSError as exc:
+        return f"could not run it: {exc}"
+    finally:
+        try:
+            Path(path).unlink()
+        except OSError:
+            pass
+
+    parts = []
+    if done.stdout:
+        parts.append(done.stdout.rstrip())
+    if done.stderr:
+        parts.append(done.stderr.rstrip())
+    parts.append(f"exit code {done.returncode}"
+                 + ("" if done.returncode == 0
+                    else "  (which is usual for code this model writes)"))
+    return "\n".join(parts)
 
 
 def _safe_name(handle: str) -> str:

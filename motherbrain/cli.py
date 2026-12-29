@@ -2068,7 +2068,7 @@ def export_model(run_dir: str, out: "Path | str", fp16: bool = True,
     payload = {
         "format": "motherbrain-model-v1",
         "config_json": _json.dumps(model.cfg.to_dict()),
-        "tokenizer_json": tok_path.read_text(),
+        "tokenizer_json": tok_path.read_text(encoding="utf-8"),
         "weights": {k: v.detach().to(torch.float16 if fp16 else torch.float32)
                     for k, v in model.state_dict().items()},
         "version": int(version),

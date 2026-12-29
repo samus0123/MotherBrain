@@ -277,14 +277,14 @@ class Knowledge:
     # -- persistence --
 
     def load(self) -> None:
-        with open(self.path) as fh:
+        with open(self.path, encoding="utf-8") as fh:
             data = json.load(fh)
         self.facts = [Fact(*f) for f in data.get("facts", [])]
         self.rules = [Rule(*r) for r in data.get("rules", [])]
 
     def save(self) -> None:
         self.run.mkdir(parents=True, exist_ok=True)
-        with open(self.path, "w") as fh:
+        with open(self.path, "w", encoding="utf-8") as fh:
             json.dump({"facts": [f.as_list() for f in self.facts],
                        "rules": [[r.when, r.then, r.relation]
                                  for r in self.rules]}, fh, indent=2)

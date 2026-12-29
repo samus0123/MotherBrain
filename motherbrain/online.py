@@ -183,7 +183,7 @@ def load_probe(run_dir) -> Probe | None:
     if not path.exists():
         return None
     try:
-        return Probe(**json.loads(path.read_text()))
+        return Probe(**json.loads(path.read_text(encoding="utf-8")))
     except (ValueError, TypeError):
         return None
 
@@ -341,7 +341,8 @@ def checks_path(run_dir) -> Path:
 def record(run_dir, check: Check) -> None:
     path = checks_path(run_dir)
     try:
-        held = json.loads(path.read_text()) if path.exists() else []
+        held = (json.loads(path.read_text(encoding="utf-8"))
+                if path.exists() else [])
     except ValueError:
         held = []
     held.append(asdict(check))
@@ -353,7 +354,8 @@ def checks(run_dir) -> list:
     if not path.exists():
         return []
     try:
-        return [Check(**row) for row in json.loads(path.read_text())]
+        return [Check(**row) for row in json.loads(
+            path.read_text(encoding="utf-8"))]
     except (ValueError, TypeError):
         return []
 
